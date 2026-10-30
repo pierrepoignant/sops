@@ -79,7 +79,30 @@ def picker_config(brand):
     if not (api_key and client_id):
         return None
     return {'api_key': api_key, 'client_id': client_id,
-            'app_id': _setting(brand, 'app_id') or '', 'scope': SCOPE}
+            'app_id': _checked_app_id(brand, client_id), 'scope': SCOPE}
+
+
+def _checked_app_id(brand, client_id):
+    """The configured project number, dropped when it does not belong to the
+    same Google Cloud project as the OAuth client.
+
+    A Picker developer key and the OAuth client have to come from one project,
+    and the project number is the part of the client id before the hyphen — so a
+    mismatch here means the API key is from the wrong project too, which the
+    Picker rejects. Passing a wrong appId is worse than passing none, so it is
+    dropped and logged rather than sent."""
+    app_id = _setting(brand, 'app_id')
+    if not app_id:
+        return ''
+    project = (client_id or '').split('-', 1)[0]
+    if project and app_id != project:
+        current_app.logger.warning(
+            f'Drive import ({brand}): {brand.upper()}_GOOGLEDRIVE_APP_ID is '
+            f'{app_id} but the sign-in OAuth client belongs to project '
+            f'{project}. The API key must be created in project {project} and '
+            f'APP_ID set to it, otherwise the Picker refuses the key.')
+        return ''
+    return app_id
 
 
 def _get(path, token, params=None, stream=False):
