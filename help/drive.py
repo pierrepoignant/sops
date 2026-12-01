@@ -180,6 +180,9 @@ _KEY_REASONS = {
                                      "à ses restrictions « Sites web ».",
     'API_KEY_SERVICE_BLOCKED': "La clé est restreinte à d'autres API : "
                                "autorisez Google Drive API et Google Picker API.",
+    'ACCESS_DENIED': "Google refuse la clé pour ce site ou cette API : vérifiez "
+                     "que {origin}/* figure dans ses restrictions « Sites web » "
+                     "et que Google Drive API est autorisée.",
     'SERVICE_DISABLED': "Google Drive API n'est pas activée dans le projet "
                         "{project} de la clé.",
 }
@@ -231,18 +234,20 @@ def diagnose(brand, origin):
     except requests.RequestException:
         add('Google accepte la clé', False, 'Google injoignable depuis le serveur')
         return checks
-    if resp.status_code in (200, 401):
-        add('Google accepte la clé', True, f'pour {origin}')
-        return checks
     try:
         err = resp.json().get('error') or {}
-    except ValueError:
+    except (ValueError, AttributeError):
         err = {}
     reason, key_project = None, None
     for d in err.get('details') or []:
         reason = reason or d.get('reason')
         meta = d.get('metadata') or {}
         key_project = key_project or (meta.get('consumer') or '').replace('projects/', '') or None
+    # A key Google accepted, on a call that needs a user: 401, or a 403 about
+    # the (missing) user's permissions, which carries no key-related reason.
+    if resp.status_code in (200, 401) or (resp.status_code == 403 and not reason):
+        add('Google accepte la clé', True, f'pour {origin}')
+        return checks
     detail = _KEY_REASONS.get(reason, f'Google a répondu {resp.status_code}'
                                       f'{" (" + reason + ")" if reason else ""}')
     detail = detail.format(origin=origin, project=key_project or '?')
