@@ -1509,6 +1509,15 @@ def _drive_payload():
     return token, files, folder
 
 
+@help_bp.route('/drive/test')
+@login_required
+@editor_required
+def drive_test():
+    """Check the brand's Drive import setup (the « Tester la connexion » link)."""
+    checks = drive.diagnose(_brand(), request.host_url.rstrip('/'))
+    return jsonify(ok=all(c['ok'] for c in checks), checks=checks)
+
+
 @help_bp.route('/<int:art_id>/attachments/drive', methods=['POST'])
 @login_required
 @editor_required

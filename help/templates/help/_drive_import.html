@@ -27,6 +27,9 @@
         {% for f in drive_folders %}<option value="{{ f }}">{% endfor %}
     </datalist>
     <span id="driveStatus" class="text-muted ms-2" style="font-size: 12.5px;"></span>
+    <a href="#" id="driveTest" class="ms-2" style="font-size: 12.5px;"
+       data-url="{{ url_for('help.drive_test') }}">Tester la connexion</a>
+    <ul id="driveTestResult" class="list-unstyled mt-1 mb-0" style="font-size: 12.5px;" hidden></ul>
     <div class="form-text" style="font-size: 11.5px;">
         Les fichiers sont <strong>copiés</strong> dans la bibliothèque : une
         modification ultérieure dans Drive ne change pas la pièce jointe.
@@ -78,6 +81,15 @@
                 callback: resp => {
                     if (resp && resp.access_token) openPicker(resp.access_token);
                     else say('Autorisation Google refusée.', true);
+                },
+                // Without this a closed or blocked popup, or an origin missing
+                // from the OAuth client's "Authorized JavaScript origins",
+                // fails silently and the button seems to do nothing.
+                error_callback: err => {
+                    const t = err && err.type;
+                    say(t === 'popup_closed' ? 'Fenêtre Google fermée.'
+                        : t === 'popup_failed_to_open' ? 'Fenêtre Google bloquée par le navigateur.'
+                        : 'Connexion Google impossible (' + (t || 'erreur') + ').', true);
                 },
             });
         }
@@ -145,6 +157,41 @@
             btn.disabled = false;
         }
     }
+
+    // Server-side check of the setup: OAuth client, API key, project number,
+    // and whether Google accepts the key for this site. Then, if that passes,
+    // the browser half: can Google's scripts load here.
+    const testLink = document.getElementById('driveTest');
+    const testOut = document.getElementById('driveTestResult');
+    function line(ok, label, detail) {
+        const li = document.createElement('li');
+        li.style.color = ok ? '#1e7e34' : '#b3261e';
+        li.textContent = (ok ? '✓ ' : '✗ ') + label + (detail ? ' — ' + detail : '');
+        testOut.appendChild(li);
+    }
+    testLink.addEventListener('click', async ev => {
+        ev.preventDefault();
+        testOut.replaceChildren(); testOut.hidden = false;
+        say('Test en cours…');
+        let data;
+        try {
+            const resp = await fetch(testLink.dataset.url, {
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' } });
+            data = await resp.json();
+        } catch (e) {
+            say('Test impossible : le serveur ne répond pas.', true);
+            return;
+        }
+        (data.checks || []).forEach(c => line(c.ok, c.label, c.detail));
+        try {
+            await ensureApis();
+            line(true, 'Scripts Google chargés dans le navigateur');
+        } catch (e) {
+            line(false, 'Scripts Google chargés dans le navigateur', 'réseau ou bloqueur de publicité ?');
+            data.ok = false;
+        }
+        say(data.ok ? 'Connexion Google Drive OK.' : 'La connexion Google Drive a un problème.', !data.ok);
+    });
 
     btn.addEventListener('click', async () => {
         say('Ouverture de Google Drive…');

@@ -168,3 +168,86 @@ def fetch(file_id, token):
     data = _download(f'/files/{file_id}', token,
                      {'alt': 'media', 'supportsAllDrives': 'true'})
     return name, mime or 'application/octet-stream', data
+
+
+# Google's error reasons for an API key, in the words of the person who has to
+# fix it in the Google Cloud console.
+_KEY_REASONS = {
+    'API_KEY_INVALID': "Google ne reconnaît pas cette clé API (supprimée, "
+                       "régénérée ou mal copiée) : créez-en une et mettez à "
+                       "jour le secret.",
+    'API_KEY_HTTP_REFERRER_BLOCKED': "La clé refuse ce site : ajoutez {origin}/* "
+                                     "à ses restrictions « Sites web ».",
+    'API_KEY_SERVICE_BLOCKED': "La clé est restreinte à d'autres API : "
+                               "autorisez Google Drive API et Google Picker API.",
+    'SERVICE_DISABLED': "Google Drive API n'est pas activée dans le projet "
+                        "{project} de la clé.",
+}
+
+
+def diagnose(brand, origin):
+    """Check Drive import's configuration for a brand, without a user token.
+
+    Returns a list of {label, ok, detail}. The key is probed server-side with
+    the page's origin as Referer, which is what Google checks for a key
+    restricted to websites. Drive's files.list needs a user, so a *valid* key
+    gets a 401 "login required" — that is the success case here; an invalid,
+    blocked or wrongly-scoped key gets a 400/403 naming the reason."""
+    from brands import PROVIDERS, provider_for_brand
+    checks = []
+
+    def add(label, ok, detail=''):
+        checks.append({'label': label, 'ok': ok, 'detail': detail})
+
+    prefix = (brand or '').upper().replace('-', '_')
+    api_key = _setting(brand, 'api_key')
+    oauth = current_app.config.get(PROVIDERS.get(provider_for_brand(brand)), {}) or {}
+    client_id = oauth.get('client_id')
+    project = (client_id or '').split('-', 1)[0]
+
+    add('Client OAuth Google de la marque', bool(client_id),
+        f'projet {project}' if client_id else 'non configuré')
+    add('Clé API (Picker)', bool(api_key),
+        'présente' if api_key else f'{prefix}_GOOGLEDRIVE_API_KEY absente')
+
+    app_id = _setting(brand, 'app_id')
+    if not app_id:
+        add('Numéro de projet (APP_ID)', True, 'non renseigné (facultatif)')
+    else:
+        same = not project or app_id == project
+        add('Numéro de projet (APP_ID)', same,
+            f'{app_id}, même projet que le client OAuth' if same else
+            f'{app_id}, mais le client OAuth est dans le projet {project} : la '
+            f'clé API doit être créée dans le projet {project} et '
+            f'{prefix}_GOOGLEDRIVE_APP_ID mis à {project}')
+
+    if not api_key:
+        return checks
+    try:
+        resp = requests.get(f'{DRIVE_API}/files',
+                            params={'pageSize': 1, 'key': api_key},
+                            headers={'Referer': origin.rstrip('/') + '/'},
+                            timeout=10)
+    except requests.RequestException:
+        add('Google accepte la clé', False, 'Google injoignable depuis le serveur')
+        return checks
+    if resp.status_code in (200, 401):
+        add('Google accepte la clé', True, f'pour {origin}')
+        return checks
+    try:
+        err = resp.json().get('error') or {}
+    except ValueError:
+        err = {}
+    reason, key_project = None, None
+    for d in err.get('details') or []:
+        reason = reason or d.get('reason')
+        meta = d.get('metadata') or {}
+        key_project = key_project or (meta.get('consumer') or '').replace('projects/', '') or None
+    detail = _KEY_REASONS.get(reason, f'Google a répondu {resp.status_code}'
+                                      f'{" (" + reason + ")" if reason else ""}')
+    detail = detail.format(origin=origin, project=key_project or '?')
+    if key_project and project and key_project != project:
+        detail += (f' La clé appartient au projet {key_project}, pas au projet '
+                   f'{project} du client OAuth.')
+    add('Google accepte la clé', False, detail)
+    return checks
